@@ -14,10 +14,7 @@ use crate::{
         placement::{CardPlayed, place_card},
         tile::*,
     },
-    card::{
-        OnBoard,
-        creature::{AttackPattern, Attacks},
-    },
+    card::OnBoard,
     components::{Health, Owner},
     events::{EffectAdded, EffectRemoved},
     player::Player,
@@ -133,35 +130,9 @@ impl BoardRes {
         }
     }
 
-    pub fn iter(&self) -> std::collections::hash_map::Iter<'_, U16Vec2, Entity> {
-        self.tiles.iter()
-    }
-
-    pub fn width(&self) -> u16 {
-        self.size.x
-    }
-
-    pub fn height(&self) -> u16 {
-        self.size.y
-    }
-
     pub fn get_tile(&self, pos: &U16Vec2) -> Option<Entity> {
         self.tiles.get(pos).copied()
     }
-}
-
-pub fn update_attack_values(
-    tiles: Query<&Position>,
-    creatures: Query<(Entity, &AttackPattern, &OnBoard), Changed<OnBoard>>,
-    mut commands: Commands,
-) -> Result {
-    for (card_entity, pattern, on_board) in &creatures {
-        let pos = tiles.get(on_board.position).unwrap();
-        commands
-            .entity(card_entity)
-            .insert(Attacks(pattern.into_tiles(pos)));
-    }
-    Ok(())
 }
 
 #[derive(Message)]
@@ -228,12 +199,11 @@ impl Plugin for BoardPlugin {
                 (
                     handle_movement,
                     add_effect_to_tile,
-                    decrease_effect_duration,
                     place_card,
-                    update_attack_values,
                 ),
             )
             // System that runs at the start of each turn
-            .add_systems(OnEnter(TurnPhase::Start), refresh_movement_points);
+            .add_systems(OnEnter(TurnPhase::Start), refresh_movement_points)
+            .add_systems(OnEnter(TurnPhase::End), decrease_effect_duration);
     }
 }

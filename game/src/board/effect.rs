@@ -45,18 +45,6 @@ impl Effect {
             owner,
         }
     }
-
-    pub fn effect_type(&self) -> EffectType {
-        self.effect_type
-    }
-
-    pub fn duration(&self) -> u16 {
-        self.duration.0
-    }
-
-    pub fn decrease_duration(&mut self) {
-        self.duration.0 = self.duration.0.saturating_sub(1);
-    }
 }
 
 impl FromStr for EffectType {

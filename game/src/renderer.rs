@@ -7,13 +7,13 @@ use bevy::{
         component::Component,
         entity::{ContainsEntity, Entity},
         error::Result,
-        hierarchy::{ChildOf, Children},
+        hierarchy::ChildOf,
         lifecycle::{Insert, Remove},
         message::MessageWriter,
         name::Name,
         observer::On,
-        query::{Added, Changed, With, Without},
-        relationship::{RelatedSpawnerCommands, RelationshipTarget},
+        query::{Added, With},
+        relationship::RelationshipTarget,
         schedule::{
             common_conditions::resource_changed,
             IntoScheduleConfigs,
@@ -33,25 +33,27 @@ use bevy::{
 
 use crate::{
     board::{
-        Board, BoardRes,
+        Board, BoardRes, PlayerBase,
         effect::EffectType,
         movement::reachable_tiles,
         tile::{EffectsOnTile, Occupant, Position, Tile},
     },
     card::{
-        Cost, CreatureCard, CurrentAttack, CurrentDefense, CurrentMovementPoints, InHand, OnBoard,
+        CreatureCard, CurrentAttack, CurrentDefense, CurrentMovementPoints, OnBoard,
         card_id::CardID,
-        creature::{BaseMovementPoints, MovementPattern},
+        creature::{AttackPattern, BaseMovementPoints, MovementPattern},
     },
-    components::Health,
-    player::{Hand, TurnPlayer},
+    combat::CombatSelected,
+    components::{Health, Owner},
+    game_over::GameOver,
     renderer::layout::{
         LayoutConfig, ScreenLayout, compute_screen_layout_on_resize,
         compute_screen_layout_startup,
     },
-    turn_controller::{CardClicked, EndTurnPressed, Origin},
+    turn_controller::{EndTurnPressed, MoveDestination, Origin},
 };
 
+pub mod hand;
 pub mod layout;
 
 pub struct RendererPlugin;
@@ -82,9 +84,10 @@ impl Plugin for RendererPlugin {
                     apply_tiles_layout.run_if(resource_changed::<ScreenLayout>),
                     apply_end_turn_layout.run_if(resource_changed::<ScreenLayout>),
                     apply_creature_layout.run_if(resource_changed::<ScreenLayout>),
-                    spawn_hand_card_visuals,
-                    position_hand_cards,
+                    hand::spawn_hand_card_visuals,
+                    hand::position_hand_cards,
                     render_effects_on_tile,
+                    spawn_game_over_banner.run_if(resource_changed::<GameOver>),
                 ),
             );
     }
@@ -115,7 +118,12 @@ pub fn setup_selection_visuals(
         commands
             .entity(creature)
             .observe(on_figure_selected)
-            .observe(on_figure_deselected);
+            .observe(on_figure_deselected)
+            .observe(on_move_destination_selected)
+            .observe(on_move_destination_cleared)
+            .observe(on_combat_selected)
+            .observe(on_combat_deselected)
+            .observe(on_creature_left_board);
     }
 }
 
@@ -224,61 +232,28 @@ pub fn render_creature_on_board(
 // Card Rendering
 // ============================================================================
 
-/// Marker for cards that already have their hand visual spawned.
-#[derive(Component)]
-struct HandCardVisual;
-
 /// Marker for the movement-highlight overlay spawned on reachable tiles
 /// while a creature is selected.
 #[derive(Component)]
 struct MovementHighlight;
 
+/// Marker for the pending-destination highlight spawned on the tile that is
+/// armed for a move and awaits confirmation.
+#[derive(Component)]
+struct PendingMoveHighlight;
+
 /// Marker for the stats text spawned next to the currently selected creature.
 #[derive(Component)]
 struct SelectedCreatureStats;
 
-/// Marker for the text labels spawned as part of a hand card's visual.
+/// Marker for the red overlay spawned on tiles that can be attacked while a
+/// creature is in combat-targeting mode.
 #[derive(Component)]
-struct HandCardLabel;
+struct AttackHighlight;
 
-fn spawn_hand_card_visuals(
-    hand: Single<&Hand, (With<TurnPlayer>, Changed<Hand>)>,
-    cards: Query<(&Name, &Cost), (With<InHand>, Without<HandCardVisual>)>,
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    layout: Res<ScreenLayout>,
-) {
-    let count = hand.iter().len();
-
-    for (pos, card_entity) in hand.iter().enumerate() {
-        // Get the card's name and cost
-        let Ok((name, cost)) = cards.get(card_entity) else {
-            warn!("Card {} not found in query", card_entity);
-            continue;
-        };
-
-        info!("Rendering card '{}' in hand at position {}", name, pos);
-
-        commands
-            .entity(card_entity)
-            .insert((
-                Sprite {
-                    image: asset_server.load("card_frame.png"),
-                    custom_size: Some(layout.card_size),
-                    ..Default::default()
-                },
-                Transform::from_translation(layout.hand_card_position(pos, count).extend(2.0)),
-                Pickable::default(),
-                Anchor::TOP_CENTER,
-                HandCardVisual,
-            ))
-            .with_children(|parent| {
-                spawn_card_ui(parent, name, cost.value, &layout, &asset_server);
-            })
-            .observe(on_card_clicked)
-            .observe(on_card_removed_from_hand);
-    }
-}
+/// Marker for the victory banner shown once the game ends.
+#[derive(Component)]
+struct GameOverBanner;
 
 // ============================================================================
 // End Turn Button
@@ -366,84 +341,9 @@ fn apply_creature_layout(
     }
 }
 
-fn position_hand_cards(
-    hand: Single<&Hand, With<TurnPlayer>>,
-    layout: Res<ScreenLayout>,
-    mut transforms: Query<&mut Transform>,
-) {
-    let count = hand.iter().len();
-
-    for (i, card) in hand.iter().enumerate() {
-        if let Ok(mut tf) = transforms.get_mut(card) {
-            tf.translation = layout.hand_card_position(i, count).extend(2.0);
-        }
-    }
-}
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-fn spawn_card_ui(
-    parent: &mut RelatedSpawnerCommands<'_, bevy::prelude::ChildOf>,
-    name: &str,
-    cost: u16,
-    layout: &ScreenLayout,
-    asset_server: &AssetServer,
-) {
-    let card_height = layout.card_size.y;
-    let font = asset_server.load("fonts/FiraSans-Bold.ttf");
-
-    // Card name
-    parent.spawn((
-        Text2d::new(name),
-        TextFont {
-            font: font.clone(),
-            font_size: 16.0,
-            ..Default::default()
-        },
-        TextColor(Color::BLACK),
-        Anchor::TOP_CENTER,
-        Transform::from_xyz(0.0, -card_height * 0.4, 0.1),
-        HandCardLabel,
-    ));
-
-    // Cost badge
-    parent.spawn((
-        Text2d::new(format!("{}", cost)),
-        TextFont {
-            font,
-            font_size: 24.0,
-            ..Default::default()
-        },
-        TextColor(Color::srgb(1.0, 0.8, 0.0)), // Gold color
-        Anchor::TOP_CENTER,
-        Transform::from_xyz(0.0, -card_height * 0.15, 0.1),
-        HandCardLabel,
-    ));
-}
-
 // ============================================================================
 // Event Observers
 // ============================================================================
-
-fn on_card_clicked(
-    click: On<Pointer<Release>>,
-    mut event_writer: MessageWriter<CardClicked>,
-    hands: Query<&Hand, With<TurnPlayer>>,
-) {
-    let Ok(hand) = hands.single() else {
-        return;
-    };
-
-    if let Some(pos) = hand
-        .iter()
-        .position(|card_in_hand| card_in_hand == click.entity)
-    {
-        info!("Card at position {} clicked", pos);
-        event_writer.write(CardClicked(pos));
-    }
-}
 
 fn on_end_turn_clicked(
     _click: On<Pointer<Release>>,
@@ -451,33 +351,6 @@ fn on_end_turn_clicked(
 ) {
     info!("End turn button clicked");
     writer.write(EndTurnPressed);
-}
-
-fn on_card_removed_from_hand(
-    trigger: On<Remove, InHand>,
-    mut commands: Commands,
-    children_query: Query<&Children>,
-    labels: Query<(), With<HandCardLabel>>,
-) {
-    let entity = trigger.entity;
-    info!(
-        "InHand component removed from card {}, cleaning up rendering",
-        entity
-    );
-
-    if let Ok(mut entity_commands) = commands.get_entity(entity) {
-        // Remove the rendering components
-        entity_commands.remove::<(Sprite, Transform, Anchor, Pickable, HandCardVisual)>();
-    }
-
-    // Despawn only the visual labels (name/cost); keep ability children alive.
-    if let Ok(children) = children_query.get(entity) {
-        for child in children.iter() {
-            if labels.get(child).is_ok() {
-                commands.entity(child).despawn();
-            }
-        }
-    }
 }
 
 fn on_figure_selected(
@@ -588,4 +461,161 @@ fn on_figure_deselected(
     for entity in highlights.iter().chain(stats.iter()) {
         commands.entity(entity).despawn();
     }
+}
+
+fn on_move_destination_selected(
+    event: On<Insert, MoveDestination>,
+    destinations: Query<&MoveDestination>,
+    board: Res<BoardRes>,
+    layout: Res<ScreenLayout>,
+    mut commands: Commands,
+) {
+    let Ok(dest) = destinations.get(event.entity) else {
+        return;
+    };
+    let Some(tile_entity) = board.get_tile(&dest.0) else {
+        return;
+    };
+    commands.spawn((
+        Sprite {
+            color: Color::srgba(0.95, 0.8, 0.2, 0.6),
+            custom_size: Some(layout.tile_size * Vec2::ONE),
+            ..Default::default()
+        },
+        Transform::from_xyz(layout.tile_size / 2.0, -layout.tile_size / 2.0, 1.0),
+        ChildOf(tile_entity),
+        PendingMoveHighlight,
+    ));
+}
+
+fn on_move_destination_cleared(
+    _event: On<Remove, MoveDestination>,
+    highlights: Query<Entity, With<PendingMoveHighlight>>,
+    mut commands: Commands,
+) {
+    for entity in highlights.iter() {
+        commands.entity(entity).despawn();
+    }
+}
+
+// ============================================================================
+// Combat Targeting Visuals
+// ============================================================================
+
+/// Spawns a red overlay on every enemy creature/base tile the selected
+/// creature can attack (based on its AttackPattern and board position).
+fn on_combat_selected(
+    event: On<Insert, CombatSelected>,
+    creatures: Query<(&OnBoard, &AttackPattern, &Owner), With<CreatureCard>>,
+    tiles: Query<&Position>,
+    occupants: Query<&Occupant>,
+    owners: Query<&Owner>,
+    bases: Query<(), With<PlayerBase>>,
+    board: Res<BoardRes>,
+    layout: Res<ScreenLayout>,
+    mut commands: Commands,
+) {
+    let Ok((on_board, pattern, owner)) = creatures.get(event.entity) else {
+        return;
+    };
+    let Ok(&Position(from)) = tiles.get(on_board.position) else {
+        return;
+    };
+
+    for pos in pattern.into_tiles(&Position(from)) {
+        let Some(tile) = board.get_tile(&pos) else {
+            continue;
+        };
+        let Ok(occupant) = occupants.get(tile) else {
+            continue;
+        };
+        let target = occupant.get();
+        let Ok(target_owner) = owners.get(target) else {
+            continue;
+        };
+        if target_owner.0 == owner.0 {
+            continue;
+        }
+        if !creatures.contains(target) && !bases.contains(target) {
+            continue;
+        }
+
+        commands.spawn((
+            Sprite {
+                color: Color::srgba(0.9, 0.2, 0.2, 0.5),
+                custom_size: Some(layout.tile_size * Vec2::ONE),
+                ..Default::default()
+            },
+            Transform::from_xyz(layout.tile_size / 2.0, -layout.tile_size / 2.0, 1.0),
+            ChildOf(tile),
+            AttackHighlight,
+        ));
+    }
+}
+
+/// Removes all attack-target highlights when a creature exits combat targeting.
+fn on_combat_deselected(
+    _event: On<Remove, CombatSelected>,
+    highlights: Query<Entity, With<AttackHighlight>>,
+    mut commands: Commands,
+) {
+    for entity in &highlights {
+        commands.entity(entity).despawn();
+    }
+}
+
+/// Removes the creature's sprite/transform/parent when it leaves the board
+/// (e.g. destroyed in combat or returned to hand).
+fn on_creature_left_board(
+    trigger: On<Remove, OnBoard>,
+    mut commands: Commands,
+) {
+    commands
+        .entity(trigger.entity)
+        .remove::<(Sprite, Transform, ChildOf)>();
+}
+
+// ============================================================================
+// Game Over Banner
+// ============================================================================
+
+/// Spawns a centered victory banner once the game has ended.
+fn spawn_game_over_banner(
+    game: Res<GameOver>,
+    layout: Res<ScreenLayout>,
+    asset_server: Res<AssetServer>,
+    mut commands: Commands,
+) {
+    let Some(winner) = game.winner else {
+        return;
+    };
+
+    let center = layout.window_to_world(Vec2::new(
+        layout.window.x * 0.5,
+        layout.window.y * 0.5,
+    ));
+    let font = asset_server.load("fonts/FiraSans-Bold.ttf");
+
+    commands
+        .spawn((
+            Sprite {
+                color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+                custom_size: Some(Vec2::new(600.0, 240.0)),
+                ..Default::default()
+            },
+            Transform::from_xyz(center.x, center.y, 20.0),
+            GameOverBanner,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Text2d::new(format!("Player {} wins!", winner)),
+                TextFont {
+                    font,
+                    font_size: 48.0,
+                    ..Default::default()
+                },
+                TextColor(Color::WHITE),
+                Transform::from_xyz(0.0, 0.0, 0.1),
+            ));
+        });
 }

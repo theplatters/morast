@@ -52,14 +52,10 @@ pub struct AbilityContext {
 pub enum ChoiceRequested {
     /// Pick one of the labelled ability options.
     Options {
-        cursor: Entity,
         labels: Vec<String>,
     },
     /// Pick one or more entities from the candidate list.
-    Entities {
-        cursor: Entity,
-        candidates: Vec<Entity>,
-    },
+    Entities,
 }
 
 /// Component marking a cursor that is waiting for a player choice.
@@ -135,10 +131,10 @@ pub fn drive_abilities(
             Ok(EffectResult::Done) => {}
             Ok(EffectResult::NeedsChoice(request)) => {
                 let kind = match &request {
-                    ChoiceRequested::Options { labels, .. } => {
+                    ChoiceRequested::Options { labels } => {
                         AwaitingChoiceKind::Options(labels.clone())
                     }
-                    ChoiceRequested::Entities { .. } => AwaitingChoiceKind::Entities,
+                    ChoiceRequested::Entities => AwaitingChoiceKind::Entities,
                 };
                 commands.entity(ability_entity).insert(AwaitingChoice {
                     cursor: ability_entity,
@@ -165,7 +161,7 @@ enum EffectResult {
 
 fn execute_effect(
     commands: &mut Commands,
-    ability_entity: Entity,
+    _ability_entity: Entity,
     cursor: &mut AbilityCursor,
     caster: Entity,
     effect: &EffectDef,
@@ -190,10 +186,7 @@ fn execute_effect(
         }
         EffectDef::Choose { options } => {
             let labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
-            Ok(EffectResult::NeedsChoice(ChoiceRequested::Options {
-                cursor: ability_entity,
-                labels,
-            }))
+            Ok(EffectResult::NeedsChoice(ChoiceRequested::Options { labels }))
         }
         _ => {
             // If a manual-input resume supplied targets, use them directly.
@@ -224,10 +217,7 @@ fn execute_effect(
             match selector.selection().finalize(&validated) {
                 FinalizeEffect::None => Ok(EffectResult::Done),
                 FinalizeEffect::AwaitInput => {
-                    Ok(EffectResult::NeedsChoice(ChoiceRequested::Entities {
-                        cursor: ability_entity,
-                        candidates: validated,
-                    }))
+                    Ok(EffectResult::NeedsChoice(ChoiceRequested::Entities))
                 }
                 FinalizeEffect::ExecuteSingle(e) => {
                     cursor.context.current_target = Some(e);
@@ -249,14 +239,6 @@ fn execute_effect(
                         occupied,
                         creatures,
                     )?;
-                    Ok(EffectResult::Done)
-                }
-                FinalizeEffect::ExecuteSubset(list) => {
-                    if let Some(&first) = list.first() {
-                        cursor.context.current_target = Some(first);
-                        params.current_target = Some(first);
-                    }
-                    emit_effect_events(commands, effect, params, caster, &list, occupied, creatures)?;
                     Ok(EffectResult::Done)
                 }
                 FinalizeEffect::AwaitingValueSource { value_source } => {
@@ -467,17 +449,6 @@ pub fn on_card_played(
                 action.caster,
                 &mut value_params,
             );
-        }
-    }
-}
-
-/// Stub for OnReveal trap triggers. Trap reveal events are not yet wired; log a warning.
-pub fn on_reveal_stub(
-    abilities: Query<(Entity, &AbilityData, &Action)>,
-) {
-    for (_entity, ability, _action) in &abilities {
-        if ability.0.trigger == TriggerDef::OnReveal {
-            warn!("OnReveal ability found but trap reveal flow is not yet implemented");
         }
     }
 }

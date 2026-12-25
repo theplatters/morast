@@ -23,6 +23,7 @@ pub struct LayoutConfig {
     pub end_turn_size: Vec2,
     pub end_turn_margin: f32,
     pub stats_margin: f32,
+    pub selected_card_lift: f32,
 }
 
 impl Default for LayoutConfig {
@@ -37,6 +38,7 @@ impl Default for LayoutConfig {
             end_turn_size: Vec2::new(160.0, 48.0),
             end_turn_margin: 16.0,
             stats_margin: 16.0,
+            selected_card_lift: 48.0,
         }
     }
 }
@@ -82,6 +84,7 @@ pub struct ScreenLayout {
     pub end_turn_size: Vec2,
     pub end_turn_margin: f32,
     pub stats_margin: f32,
+    pub selected_card_lift: f32,
 }
 
 impl Default for ScreenLayout {
@@ -98,6 +101,7 @@ impl Default for ScreenLayout {
             end_turn_size: Vec2::ZERO,
             end_turn_margin: 0.0,
             stats_margin: 0.0,
+            selected_card_lift: 0.0,
         }
     }
 }
@@ -111,6 +115,7 @@ impl ScreenLayout {
         self.end_turn_size = config.end_turn_size;
         self.end_turn_margin = config.end_turn_margin;
         self.stats_margin = config.stats_margin;
+        self.selected_card_lift = config.selected_card_lift;
 
         // Top stats bar spans the full window width at the top.
         self.stats = Region::new(0.0, 0.0, window.x, config.stats_bar_height);
@@ -190,6 +195,13 @@ impl ScreenLayout {
     pub fn stats_left_world(&self) -> Vec2 {
         let point = Vec2::new(self.stats.x + self.stats_margin, self.stats.center().y);
         self.window_to_world(point)
+    }
+
+    /// World position for the center-bottom anchor of the selected-card info panel,
+    /// placed just above the hand region.
+    pub fn hand_info_center_world(&self) -> Vec2 {
+        let center = Vec2::new(self.window.x * 0.5, self.hand.y - self.stats_margin);
+        self.window_to_world(center)
     }
 }
 

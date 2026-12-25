@@ -16,13 +16,6 @@ pub struct SpellPlayed {
 }
 
 #[derive(Message, Debug, Clone, PartialEq, Eq, Copy)]
-pub struct CreaturePlayed {
-    owner: Player,
-    card: Entity,
-    position: U16Vec2,
-}
-
-#[derive(Message, Debug, Clone, PartialEq, Eq, Copy)]
 pub struct TrapPlaced {
     owner: Player,
     card: Entity,
@@ -67,7 +60,6 @@ pub struct GameMessagesPlugin;
 impl Plugin for GameMessagesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SpellPlayed>()
-            .add_message::<CreaturePlayed>()
             .add_message::<TrapPlaced>()
             .add_message::<CardMoved>()
             .add_message::<TurnEnd>()

@@ -1,48 +1,20 @@
 use std::fmt::Display;
 
-use super::board::place_error::BoardError;
-
 #[derive(Debug)]
 pub enum GameError {
-    PlayerNotFound,
-    PlaceError(BoardError),
-    IncorrectPlayer,
-    InvalidMove,
-    CardNotFound,
-    NotFound(String),
     Cast(String),
     InsufficientGold,
-    LoadError(String),
     DefError(String),
-    InvalidHandPosition(usize),
-    Incomplete(&'static str),
-    InvalidCardType,
-    WrongState,
     ActionError(&'static str),
-    InputCancelled,
-    NoInputReceived,
 }
 
 impl Display for GameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GameError::PlayerNotFound => write!(f, "Player not found"),
-            GameError::PlaceError(board_error) => write!(f, "Board Error {}", board_error),
-            GameError::IncorrectPlayer => write!(f, "Incorrect Player"),
-            GameError::InvalidMove => write!(f, "InvalidMove"),
-            GameError::CardNotFound => write!(f, "Card not found"),
-            GameError::NotFound(s) => write!(f, "Not found: {}", s),
             GameError::Cast(s) => write!(f, "Cast error: {}", s),
             GameError::InsufficientGold => write!(f, "InsufficientGold"),
-            GameError::LoadError(msg) => write!(f, "LoadError: {}", msg),
             GameError::DefError(msg) => write!(f, "DefError: {}", msg),
-            GameError::InvalidHandPosition(pos) => write!(f, "Invalud Hand position: {}", pos),
-            GameError::Incomplete(s) => write!(f, "Inclomplete: {}", s),
-            GameError::InvalidCardType => write!(f, "InvalidCardType"),
-            GameError::WrongState => write!(f, "Wrong State"),
             GameError::ActionError(s) => write!(f, "Error when performing action: {}", s),
-            GameError::InputCancelled => write!(f, "Input cancelled"),
-            GameError::NoInputReceived => write!(f, "No input recieved"),
         }
     }
 }

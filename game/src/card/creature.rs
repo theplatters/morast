@@ -42,9 +42,6 @@ impl AttackPattern {
     }
 }
 
-#[derive(Component)]
-pub struct Attacks(pub Vec<U16Vec2>);
-
 impl<'a> IntoIterator for &'a AttackPattern {
     type Item = &'a I16Vec2;
     type IntoIter = Iter<'a, I16Vec2>;

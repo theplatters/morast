@@ -5,10 +5,12 @@ use rand::SeedableRng;
 mod actions;
 mod board;
 mod card;
+mod combat;
 mod components;
 mod def;
 mod error;
 mod events;
+mod game_over;
 mod phases;
 mod player;
 mod renderer;
@@ -16,17 +18,19 @@ mod stats;
 mod turn_controller;
 
 use crate::{
-    actions::{ActionPlugin, targeting::systems::TargetPlugin},
+    actions::ActionPlugin,
     board::BoardPlugin,
     card::{add_cards, card_registry::CardRegistry},
+    combat::CombatPlugin,
     def::loader::{CardPlugin, LoadState},
     events::GameMessagesPlugin,
+    game_over::GameOverPlugin,
     player::{add_player, draw_starting_cards},
     renderer::{
         RendererPlugin, setup_creature_on_board_renderer, setup_selection_visuals,
     },
     stats::StatsPlugin,
-    turn_controller::TurnControllerPlugin,
+    turn_controller::{TurnControllerPlugin, begin_game},
 };
 
 #[derive(Resource)]
@@ -58,12 +62,13 @@ fn main() {
             RendererPlugin,
             StatsPlugin,
             ActionPlugin,
-            TargetPlugin,
+            CombatPlugin,
+            GameOverPlugin,
         ))
         .add_systems(Startup, add_player)
         .add_systems(
             OnEnter(LoadState::Ready),
-            (add_cards, draw_starting_cards, setup_creature_on_board_renderer, setup_selection_visuals)
+            (add_cards, draw_starting_cards, setup_creature_on_board_renderer, setup_selection_visuals, begin_game)
                 .chain(),
         )
         .run();

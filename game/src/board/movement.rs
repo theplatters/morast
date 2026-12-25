@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use crate::{Result, card::creature::BaseMovementPoints, components::Owner, player::TurnPlayer};
+use crate::{card::creature::BaseMovementPoints, components::Owner, player::TurnPlayer};
 use bevy::{
     ecs::{
         entity::Entity,
@@ -9,11 +9,12 @@ use bevy::{
         query::With,
         system::{Commands, Query, Res},
     },
+    log::warn,
     math::U16Vec2,
 };
 
 use crate::{
-    board::{BoardRes, effect::EffectType, place_error::BoardError, tile::Occupant},
+    board::{BoardRes, effect::EffectType, tile::Occupant},
     card::{CreatureCard, CurrentMovementPoints, OnBoard, creature::MovementPattern},
     events::CardMoved,
 };
@@ -54,10 +55,6 @@ fn check_valid_move_and_get_cost(
     Ok(required_points)
 }
 
-pub fn is_validate_move() -> bool {
-    true
-}
-
 /// Computes the set of tiles a creature standing on `from` can reach in a single
 /// move, matching the validation performed by `handle_movement` (bounds,
 /// movement pattern, remaining movement points, and occupancy).
@@ -88,7 +85,6 @@ pub fn reachable_tiles(
 pub enum MoveValidationError {
     InsufficientMovementPoints { required: u16, available: u16 },
     InvalidMovePattern { from: U16Vec2, to: U16Vec2 },
-    Occupied,
 }
 
 impl Display for MoveValidationError {
@@ -105,7 +101,6 @@ impl Display for MoveValidationError {
             MoveValidationError::InvalidMovePattern { from, to } => {
                 write!(f, "InvalidMovePattern from {}, to {}", from, to)
             }
-            MoveValidationError::Occupied => write!(f, "Tile is occupied"),
         }
     }
 }
@@ -120,32 +115,56 @@ pub fn handle_movement(
     board: Res<BoardRes>,
     occupied: Query<&Occupant>,
     effects: Query<(&EffectType, &ChildOf)>,
-) -> Result {
+) {
     for event in move_requests.read() {
-        let (mut movement, pattern) = creatures
-            .get_mut(event.entity)
-            .map_err(|_| BoardError::CardNotFound)?;
+        let (mut movement, pattern) = match creatures.get_mut(event.entity) {
+            Ok(pair) => pair,
+            Err(e) => {
+                warn!(
+                    "Could not resolve creature {} for move request: {}",
+                    event.entity, e
+                );
+                continue;
+            }
+        };
         let old_pos = event.from;
 
-        let old_tile = board.get_tile(&old_pos).ok_or(BoardError::TileNotFound)?;
-        let new_tile = board.get_tile(&event.to).ok_or(BoardError::TileNotFound)?;
+        let Some(old_tile) = board.get_tile(&old_pos) else {
+            warn!("No tile found at from position {}", old_pos);
+            continue;
+        };
+        let Some(new_tile) = board.get_tile(&event.to) else {
+            warn!("No tile found at to position {}", event.to);
+            continue;
+        };
 
         if occupied.contains(new_tile) {
-            return Err(BoardError::InvalidMove(MoveValidationError::Occupied).into());
+            warn!("Tile {} is occupied, ignoring move", event.to);
+            continue;
         }
 
         let tile_has_slow = effects
             .iter()
             .any(|(ef, co)| co.0 == old_tile && *ef == EffectType::Slow);
 
-        let cost =
-            check_valid_move_and_get_cost(old_pos, event.to, movement.0, pattern, tile_has_slow)
-                .map_err(BoardError::InvalidMove)?;
+        let cost = match check_valid_move_and_get_cost(
+            old_pos,
+            event.to,
+            movement.0,
+            pattern,
+            tile_has_slow,
+        ) {
+            Ok(cost) => cost,
+            Err(e) => {
+                warn!("Invalid move: {}", e);
+                continue;
+            }
+        };
 
         commands
             .entity(event.entity)
             .insert(OnBoard { position: new_tile });
-        movement.0 -= cost;
+        movement.0 = movement.0.saturating_sub(cost);
 
         move_completed.write(CardMoved {
             card: event.entity,
@@ -153,7 +172,6 @@ pub fn handle_movement(
             to: event.to,
         });
     }
-    Ok(())
 }
 
 pub(crate) fn refresh_movement_points(
@@ -233,5 +251,20 @@ mod tests {
         assert_eq!(reachable.len(), 2);
         assert!(reachable.contains(&U16Vec2::new(1, 2)));
         assert!(reachable.contains(&U16Vec2::new(2, 1)));
+    }
+
+    #[test]
+    fn check_valid_move_rejects_zero_movement_points() {
+        let result = check_valid_move_and_get_cost(
+            U16Vec2::new(2, 2),
+            U16Vec2::new(3, 2),
+            0,
+            &orthogonal_pattern(),
+            false,
+        );
+        assert!(matches!(
+            result,
+            Err(MoveValidationError::InsufficientMovementPoints { .. })
+        ));
     }
 }

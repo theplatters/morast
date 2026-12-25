@@ -41,15 +41,6 @@ impl<B: IsFilter, E: IsFilter> IsFilter for RulesWithExtras<B, E> {
     }
 }
 
-impl<Base: IsFilter, Extra: IsFilter> RulesWithExtras<Base, Extra> {
-    pub fn from_base(base: Base) -> Self {
-        Self {
-            base,
-            extras: Vec::new(),
-        }
-    }
-}
-
 impl<Base: Default + IsFilter, Extra: IsFilter> Default for RulesWithExtras<Base, Extra> {
     fn default() -> Self {
         Self {

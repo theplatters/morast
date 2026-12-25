@@ -12,7 +12,6 @@ use crate::{
             apply_move_creature, apply_return_to_hand,
         },
         execute::{drive_abilities, on_card_played, on_turn_end},
-        hooks::HookEvent,
         value_source::StatModifier,
     },
     board::effect::EffectType,
@@ -22,7 +21,6 @@ use crate::{
 pub mod appliers;
 pub mod conditions;
 pub mod execute;
-pub mod hooks;
 pub mod spell_speed;
 pub mod targeting;
 pub mod timing;
@@ -42,24 +40,6 @@ pub struct Action {
 /// Component storing a data-driven ability definition on an ability entity.
 #[derive(Component, Debug, Clone)]
 pub struct AbilityData(pub AbilityDef);
-
-#[derive(Component, Debug, Clone, Copy)]
-pub struct Pending;
-
-#[derive(Component, Debug, Clone, Copy)]
-pub struct NeedsTargeting;
-
-#[derive(Component, Debug, Clone, Copy)]
-pub struct NeedsFiltering;
-
-#[derive(EntityEvent)]
-pub struct Execute(pub Entity);
-
-impl From<Entity> for Execute {
-    fn from(entity: Entity) -> Self {
-        Execute(entity)
-    }
-}
 
 // ============================================================================
 // Core Action Types
@@ -82,13 +62,6 @@ impl MoveCreature {
     }
 }
 
-impl HookEvent for MoveCreature {}
-
-#[derive(EntityEvent)]
-pub struct EndTurn(pub Entity);
-
-impl HookEvent for EndTurn {}
-
 // Atomic effects
 #[derive(EntityEvent)]
 pub struct DealDamage {
@@ -102,8 +75,6 @@ impl DealDamage {
     }
 }
 
-impl HookEvent for DealDamage {}
-
 #[derive(EntityEvent)]
 pub struct HealCreature {
     pub amount: u16,
@@ -115,8 +86,6 @@ impl HealCreature {
         Self { amount, entity }
     }
 }
-
-impl HookEvent for HealCreature {}
 
 #[derive(EntityEvent)]
 pub struct DrawCards {
@@ -130,8 +99,6 @@ impl DrawCards {
     }
 }
 
-impl HookEvent for DrawCards {}
-
 #[derive(EntityEvent)]
 pub struct AddGold {
     pub amount: u16,
@@ -143,8 +110,6 @@ impl AddGold {
         Self { amount, entity }
     }
 }
-
-impl HookEvent for AddGold {}
 
 #[derive(EntityEvent)]
 pub struct ApplyEffect {
@@ -163,8 +128,6 @@ impl ApplyEffect {
     }
 }
 
-impl HookEvent for ApplyEffect {}
-
 #[derive(EntityEvent)]
 pub struct DestroyCreature {
     pub entity: Entity,
@@ -175,8 +138,6 @@ impl DestroyCreature {
         Self { entity }
     }
 }
-
-impl HookEvent for DestroyCreature {}
 
 #[derive(EntityEvent)]
 pub struct ModifyStats {
@@ -193,8 +154,6 @@ impl ModifyStats {
     }
 }
 
-impl HookEvent for ModifyStats {}
-
 #[derive(EntityEvent)]
 pub struct DiscardCards {
     pub amount: u16,
@@ -207,8 +166,6 @@ impl DiscardCards {
     }
 }
 
-impl HookEvent for DiscardCards {}
-
 #[derive(EntityEvent)]
 pub struct ReturnToHand {
     pub entity: Entity,
@@ -219,8 +176,6 @@ impl ReturnToHand {
         Self { entity }
     }
 }
-
-impl HookEvent for ReturnToHand {}
 
 #[derive(EntityEvent)]
 pub struct Mill {
@@ -233,8 +188,6 @@ impl Mill {
         Self { amount, entity }
     }
 }
-
-impl HookEvent for Mill {}
 
 pub struct ActionPlugin;
 
@@ -256,7 +209,7 @@ impl Plugin for ActionPlugin {
             .add_systems(bevy::app::Update, drive_abilities)
             .add_systems(bevy::app::Update, on_card_played)
             .add_systems(
-                OnEnter(crate::turn_controller::TurnState::EndTurn),
+                OnEnter(crate::turn_controller::TurnPhase::End),
                 on_turn_end,
             );
     }

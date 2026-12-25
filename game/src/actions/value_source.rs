@@ -83,10 +83,6 @@ impl<'w, 's> FilterParams<'w, 's> {
 }
 
 impl ValueSource {
-    pub fn constant(value: u16) -> Self {
-        Self::Constant(value)
-    }
-
     pub fn count(selector: MultiTargetSelector) -> Self {
         Self::Count(Box::new(selector))
     }
@@ -208,25 +204,6 @@ pub enum StatType {
     Health,
     MaxHealth,
     Speed,
-}
-
-// ============================================================================
-// Choice Sources
-// ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ChoiceSource {
-    /// Active player chooses
-    ActivePlayer,
-
-    /// Owner of the card chooses
-    Owner,
-
-    /// Opponent chooses
-    Opponent,
-
-    /// Random choice
-    Random,
 }
 
 // ============================================================================

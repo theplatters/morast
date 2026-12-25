@@ -105,6 +105,7 @@ pub enum PlayerCondition {
     },
 
     /// Check deck/hand state
+    #[allow(dead_code)] // TODO: implement deck-count evaluation
     DeckHasCards {
         player: TargetSelector<PlayerTarget, SingleTarget>,
         count: u16,
@@ -173,6 +174,7 @@ fn eval_player_condition(
 
 #[derive(Debug, Clone)]
 pub enum CreatureCondition {
+    #[allow(dead_code)] // TODO: implement not-moved tracking
     NotMoved {
         creature: TargetSelector<CreatureTarget, Or<SingleTarget, MultiTarget>>,
     },

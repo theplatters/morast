@@ -17,7 +17,6 @@ use crate::{
 
 pub mod filters;
 pub mod systems;
-pub mod target_builder;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SingleTarget;
@@ -171,9 +170,8 @@ pub enum AutoMultiCreature {
 
 #[derive(Clone, Debug)]
 pub enum ManualCreature {
+    #[allow(dead_code)] // TODO: enforce min/max in manual creature selection
     Choose { min: ValueSource, max: ValueSource },
-    MaxNFriendly { count: ValueSource },
-    ExactlyNFriendly { count: ValueSource },
 }
 
 #[derive(Clone, Debug)]
@@ -185,7 +183,9 @@ pub enum AutoSingleCreature {
 
 #[derive(Clone, Debug)]
 pub enum ManualTile {
+    #[allow(dead_code)] // TODO: enforce amount/radius in manual tile selection
     ChooseTiles { amount: ValueSource },
+    #[allow(dead_code)] // TODO: enforce amount/radius in manual tile selection
     ChooseArea { radius: ValueSource },
 }
 
@@ -212,6 +212,7 @@ pub enum AutoHand {
 
 #[derive(Clone, Debug)]
 pub struct ManualHand {
+    #[allow(dead_code)] // TODO: enforce count in manual hand selection
     pub count: ValueSource,
 }
 
@@ -368,14 +369,6 @@ pub type PlayerSel<C> = TargetSelector<PlayerTarget, C>;
 pub type HandSel<C> = TargetSelector<HandTarget, C>;
 
 #[derive(Debug, Clone)]
-pub enum SingleTargetSelector {
-    Creature(CreatureSel<SingleTarget>),
-    Tile(TileSel<SingleTarget>),
-    Player(PlayerSel<SingleTarget>),
-    Hand(HandSel<SingleTarget>),
-}
-
-#[derive(Debug, Clone)]
 pub enum MultiTargetSelector {
     Creature(CreatureSel<MultiTarget>),
     Tile(TileSel<MultiTarget>),
@@ -482,7 +475,6 @@ pub enum FinalizeEffect {
     AwaitInput,
     ExecuteSingle(Entity),
     ExecuteAll,
-    ExecuteSubset(Vec<Entity>), // for random / limited / reordered selections
     AwaitingValueSource { value_source: ValueSource }, // evaluated later using runtime context
 }
 
@@ -587,12 +579,9 @@ impl IsTargetSelectMode for AutoMultiCreature {
 }
 
 impl IsTargetSelectMode for ManualCreature {
-    fn find_suitable(&self, params: &mut ValueEvalParams, caster: Entity) -> Vec<Entity> {
+    fn find_suitable(&self, params: &mut ValueEvalParams, _caster: Entity) -> Vec<Entity> {
         match self {
             ManualCreature::Choose { .. } => select_all_creatures(params.creatures),
-            ManualCreature::MaxNFriendly { .. } | ManualCreature::ExactlyNFriendly { .. } => {
-                select_friendly(params.creatures, caster)
-            }
         }
     }
     fn finalize(&self, _candidates: &[Entity]) -> FinalizeEffect {

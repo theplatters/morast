@@ -1,14 +1,25 @@
-use bevy::{math::U16Vec2, prelude::*};
+use bevy::{ecs::hierarchy::ChildOf, math::U16Vec2, prelude::*};
 
 use crate::{
-    actions::execute::{AbilityCursor, AwaitingChoice, AwaitingChoiceKind},
+    actions::{
+        AddGold, DrawCards,
+        execute::{AbilityCursor, AwaitingChoice, AwaitingChoiceKind, drive_abilities},
+    },
     board::{
-        movement::MoveRequest,
+        BoardRes,
+        effect::EffectType,
+        movement::{MoveRequest, reachable_tiles},
         tile::{Occupant, Position},
     },
-    card::{InHand, OnBoard, Selected},
+    card::{
+        CreatureCard, CurrentMovementPoints, InHand, OnBoard, Selected,
+        creature::{AttackPattern, MovementPattern},
+    },
+    combat::{AttackRequest, CombatSelected, HasAttacked},
+    components::Owner,
     def::effect::EffectDef,
-    player::{Hand, Player, TurnPlayer},
+    game_over::{GameOverEvent, is_game_over},
+    player::{Deck, Hand, Player, TurnPlayer},
 };
 
 // ============================================================================
@@ -31,7 +42,7 @@ pub enum TurnState {
     CardSelected,
     AwaitingInputs,
     FigureSelected,
-    EndTurn,
+    CombatTarget,
 }
 
 // ============================================================================
@@ -41,16 +52,21 @@ pub enum TurnState {
 #[derive(Message, Clone, Copy, Debug)]
 pub enum IdleIntent {
     IdleCardClick { card_index: usize },
-    IdleBoardClick { entity: Entity, position: U16Vec2 },
+    IdleBoardClick { entity: Entity },
 }
 
 #[derive(Message, Clone, Copy, Debug)]
 pub enum CardSelectedIntent {
-    CardSelectedBoardClick { entity: Entity, position: U16Vec2 },
+    CardSelectedBoardClick { position: U16Vec2 },
 }
 
 #[derive(Message, Clone, Copy, Debug)]
 pub struct FigureSelectedBoardClick {
+    pub position: U16Vec2,
+}
+
+#[derive(Message, Clone, Copy, Debug)]
+pub struct CombatTargetBoardClick {
     pub entity: Entity,
     pub position: U16Vec2,
 }
@@ -58,14 +74,12 @@ pub struct FigureSelectedBoardClick {
 #[derive(Message, Clone, Copy, Debug)]
 pub struct AwaitingInputsBoardClick {
     pub entity: Entity,
-    pub position: U16Vec2,
 }
 
 #[derive(Message, Clone, Debug)]
 pub enum ChoiceMade {
     Option(usize),
     Entities(Vec<Entity>),
-    Cancelled,
 }
 
 // ============================================================================
@@ -75,15 +89,8 @@ pub enum ChoiceMade {
 #[derive(Message)]
 pub struct CardPlayRequested {
     pub card: Entity,
-    pub hand_position: usize,
     pub position: U16Vec2,
 }
-
-#[derive(Message)]
-pub struct TargetingComplete;
-
-#[derive(Message)]
-pub struct EndTurn;
 
 // ============================================================================
 // Raw input messages
@@ -103,6 +110,13 @@ pub struct EndTurnPressed;
 
 #[derive(Message)]
 pub struct CancelPressed;
+
+// ============================================================================
+// CONSTANTS
+// ============================================================================
+
+/// Gold granted to the active player at the start of their turn.
+pub const GOLD_PER_TURN: u16 = 1;
 
 // ============================================================================
 // PLUGIN
@@ -125,54 +139,64 @@ impl Plugin for TurnControllerPlugin {
             .add_message::<IdleIntent>()
             .add_message::<CardSelectedIntent>()
             .add_message::<FigureSelectedBoardClick>()
+            .add_message::<CombatTargetBoardClick>()
             .add_message::<AwaitingInputsBoardClick>()
             .add_message::<ChoiceMade>()
             // Commands
             .add_message::<CardPlayRequested>()
-            .add_message::<TargetingComplete>()
             // Systems
             .add_systems(
                 Update,
                 (
-                    handle_end_turn_input,
-                    handle_end_turn_pressed,
-                    handle_cancel_input,
+                    handle_end_turn_input.run_if(not(is_game_over)),
+                    handle_end_turn_pressed.run_if(not(is_game_over)),
+                    handle_cancel_input.run_if(not(is_game_over)),
                     // Routers MUST run before state handlers
-                    (card_click_system, board_click_system),
-                    handle_idle_state.run_if(in_state(TurnState::Idle)),
-                    handle_card_selected.run_if(in_state(TurnState::CardSelected)),
-                    handle_figure_selected.run_if(in_state(TurnState::FigureSelected)),
+                    (card_click_system, board_click_system).run_if(not(is_game_over)),
+                    handle_idle_state.run_if(in_state(TurnState::Idle).and(not(is_game_over))),
+                    handle_card_selected
+                        .run_if(in_state(TurnState::CardSelected).and(not(is_game_over))),
+                    handle_figure_selected
+                        .run_if(in_state(TurnState::FigureSelected).and(not(is_game_over))),
+                    enter_combat
+                        .run_if(in_state(TurnState::FigureSelected).and(not(is_game_over))),
+                    handle_combat_target
+                        .run_if(in_state(TurnState::CombatTarget).and(not(is_game_over))),
                     handle_awaiting_inputs
-                        .run_if(in_state(TurnState::AwaitingInputs)),
+                        .run_if(in_state(TurnState::AwaitingInputs).and(not(is_game_over))),
                     handle_choice_made
-                        .run_if(in_state(TurnState::AwaitingInputs)),
+                        .run_if(in_state(TurnState::AwaitingInputs).and(not(is_game_over))),
+                    finalize_end_of_turn
+                        .run_if(in_state(TurnPhase::End))
+                        .after(drive_abilities),
                 ),
             )
             // Cleanup on state exit
             .add_systems(OnExit(TurnState::CardSelected), cleanup_selection)
-            .add_systems(OnExit(TurnState::FigureSelected), cleanup_selection)
             .add_systems(OnExit(TurnState::AwaitingInputs), cleanup_selection)
-            .add_systems(OnEnter(TurnState::EndTurn), on_turn_end);
+            .add_systems(OnEnter(TurnPhase::End), cleanup_selection)
+            // Turn lifecycle
+            .add_systems(OnEnter(TurnPhase::Start), start_of_turn);
     }
 }
 
 fn handle_end_turn_input(
     keyboard: Res<ButtonInput<KeyCode>>,
-    mut next_state: ResMut<NextState<TurnState>>,
+    mut next_phase: ResMut<NextState<TurnPhase>>,
 ) {
     if keyboard.just_pressed(KeyCode::Enter) {
         info!("Enter pressed - ending turn");
-        next_state.set(TurnState::EndTurn);
+        next_phase.set(TurnPhase::End);
     }
 }
 
 fn handle_end_turn_pressed(
     mut pressed: MessageReader<EndTurnPressed>,
-    mut next_state: ResMut<NextState<TurnState>>,
+    mut next_phase: ResMut<NextState<TurnPhase>>,
 ) {
     for _ in pressed.read() {
         info!("End turn pressed - ending turn");
-        next_state.set(TurnState::EndTurn);
+        next_phase.set(TurnPhase::End);
     }
 }
 
@@ -180,16 +204,21 @@ fn handle_cancel_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     current_state: Res<State<TurnState>>,
     mut next_state: ResMut<NextState<TurnState>>,
-    selected: Query<Entity, Or<(With<Selected>, With<Origin>)>>,
+    selected: Query<Entity, Or<(With<Selected>, With<Origin>, With<MoveDestination>, With<CombatSelected>)>>,
     mut commands: Commands,
 ) {
     if keyboard.just_pressed(KeyCode::Escape) {
         for entity in &selected {
             commands.entity(entity).remove::<Selected>();
             commands.entity(entity).remove::<Origin>();
+            commands.entity(entity).remove::<MoveDestination>();
+            commands.entity(entity).remove::<CombatSelected>();
         }
         match current_state.get() {
-            TurnState::AwaitingInputs | TurnState::CardSelected | TurnState::FigureSelected => {
+            TurnState::AwaitingInputs
+            | TurnState::CardSelected
+            | TurnState::FigureSelected
+            | TurnState::CombatTarget => {
                 next_state.set(TurnState::Idle);
             }
             _ => {}
@@ -204,12 +233,16 @@ fn handle_cancel_input(
 #[derive(Component)]
 pub struct Origin;
 
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MoveDestination(pub U16Vec2);
+
 pub fn board_click_system(
     mut board_clicks: MessageReader<BoardClicked>,
     state: Res<State<TurnState>>,
     mut idle_intents: MessageWriter<IdleIntent>,
     mut card_selected_intents: MessageWriter<CardSelectedIntent>,
     mut figure_selected_clicks: MessageWriter<FigureSelectedBoardClick>,
+    mut combat_target_clicks: MessageWriter<CombatTargetBoardClick>,
     mut awaiting_inputs_clicks: MessageWriter<AwaitingInputsBoardClick>,
 ) {
     for click in board_clicks.read() {
@@ -217,17 +250,20 @@ pub fn board_click_system(
             TurnState::Idle => {
                 idle_intents.write(IdleIntent::IdleBoardClick {
                     entity: click.entity,
-                    position: click.position,
                 });
             }
             TurnState::CardSelected => {
                 card_selected_intents.write(CardSelectedIntent::CardSelectedBoardClick {
-                    entity: click.entity,
                     position: click.position,
                 });
             }
             TurnState::FigureSelected => {
                 figure_selected_clicks.write(FigureSelectedBoardClick {
+                    position: click.position,
+                });
+            }
+            TurnState::CombatTarget => {
+                combat_target_clicks.write(CombatTargetBoardClick {
                     entity: click.entity,
                     position: click.position,
                 });
@@ -235,10 +271,8 @@ pub fn board_click_system(
             TurnState::AwaitingInputs => {
                 awaiting_inputs_clicks.write(AwaitingInputsBoardClick {
                     entity: click.entity,
-                    position: click.position,
                 });
             }
-            TurnState::EndTurn => {}
         }
     }
 }
@@ -255,11 +289,10 @@ pub fn card_click_system(
                     card_index: *card_index,
                 });
             }
-            // define behavior later if you want (switch selection, etc.)
             TurnState::CardSelected
             | TurnState::AwaitingInputs
             | TurnState::FigureSelected
-            | TurnState::EndTurn => {}
+            | TurnState::CombatTarget => {}
         }
     }
 }
@@ -272,11 +305,13 @@ fn handle_idle_state(
     mut intents: MessageReader<IdleIntent>,
     mut next_state: ResMut<NextState<TurnState>>,
     mut commands: Commands,
-    occupants: Query<(&Occupant, Entity)>,
+    occupants: Query<&Occupant>,
+    creatures: Query<(), With<CreatureCard>>,
+    owners: Query<&Owner>,
+    turn_player: Single<Entity, With<TurnPlayer>>,
     hand: Single<&Hand, With<TurnPlayer>>,
 ) {
-    // Preserve your original priority: card click beats board click.
-    // If multiple intents arrive, process in order but return after card selection.
+    let turn_player = *turn_player;
     for intent in intents.read().copied() {
         match intent {
             IdleIntent::IdleCardClick { card_index } => {
@@ -289,11 +324,16 @@ fn handle_idle_state(
                 return;
             }
             IdleIntent::IdleBoardClick { entity, .. } => {
-                if let Ok((occupant, _)) = occupants.get(entity) {
-                    info!("Selected {} transferring to FigureSelected state", entity);
-                    commands.entity(occupant.get()).insert(Origin);
+                let Ok(occupant) = occupants.get(entity) else {
+                    continue;
+                };
+                let occupant_entity = occupant.get();
+                // Only the active player's own creatures can be selected.
+                if creatures.contains(occupant_entity)
+                    && owners.get(occupant_entity).is_ok_and(|o| o.0 == turn_player)
+                {
+                    commands.entity(occupant_entity).insert(Origin);
                     next_state.set(TurnState::FigureSelected);
-                    // don’t return; if you want “first click wins”, you can return here
                 }
             }
         }
@@ -307,7 +347,7 @@ fn handle_card_selected(
     player_hands: Query<(&Hand, &Player), With<TurnPlayer>>,
     selected_card: Single<Entity, (With<Selected>, With<InHand>)>,
 ) {
-    let Some(&CardSelectedIntent::CardSelectedBoardClick { position, .. }) = intents.read().next()
+    let Some(&CardSelectedIntent::CardSelectedBoardClick { position }) = intents.read().next()
     else {
         return;
     };
@@ -318,7 +358,7 @@ fn handle_card_selected(
         return;
     };
 
-    let Some(hand_position) = hand.iter().position(|r| r == *selected_card) else {
+    if !hand.iter().any(|r| r == *selected_card) {
         warn!("Could not find card in players hand");
         next_state.set(TurnState::Idle);
         return;
@@ -327,7 +367,6 @@ fn handle_card_selected(
     info!("Sending Play command");
     play_commands.write(CardPlayRequested {
         card: *selected_card,
-        hand_position,
         position,
     });
 
@@ -338,8 +377,21 @@ fn handle_figure_selected(
     mut board_clicks: MessageReader<FigureSelectedBoardClick>,
     mut play_commands: MessageWriter<MoveRequest>,
     mut next_state: ResMut<NextState<TurnState>>,
-    selected_figure: Query<(Entity, &OnBoard), (With<Origin>, With<OnBoard>)>,
+    mut commands: Commands,
+    selected_figure: Query<
+        (
+            Entity,
+            &OnBoard,
+            &MovementPattern,
+            &CurrentMovementPoints,
+            Option<&MoveDestination>,
+        ),
+        (With<Origin>, With<OnBoard>),
+    >,
     tiles: Query<&Position>,
+    board: Res<BoardRes>,
+    occupied: Query<(&Position, &Occupant)>,
+    effects: Query<(&EffectType, &ChildOf)>,
 ) {
     let Some(FigureSelectedBoardClick {
         position: next_position,
@@ -349,25 +401,151 @@ fn handle_figure_selected(
         return;
     };
 
-    let Ok((entity, &OnBoard { position: tile })) = selected_figure.single() else {
+    let Ok((entity, on_board, pattern, movement_points, move_dest)) = selected_figure.single()
+    else {
         warn!("FigureSelected state but no Origin entity found");
         next_state.set(TurnState::Idle);
         return;
     };
 
-    let Ok(&Position(from)) = tiles.get(tile) else {
+    let Ok(&Position(from)) = tiles.get(on_board.position) else {
         warn!("Could not resolve 'from' position");
         next_state.set(TurnState::Idle);
         return;
     };
 
-    info!("Sending move command from {} to {}", from, next_position);
+    let occupied_positions: Vec<U16Vec2> = occupied.iter().map(|(pos, _)| pos.0).collect();
 
-    play_commands.write(MoveRequest {
-        entity,
+    let tile_has_slow = effects
+        .iter()
+        .any(|(effect, co)| co.0 == on_board.position && *effect == EffectType::Slow);
+
+    let reachable = reachable_tiles(
+        &board,
         from,
-        to: next_position,
+        movement_points.0,
+        pattern,
+        &occupied_positions,
+        tile_has_slow,
+    );
+
+    match move_dest {
+        None => {
+            if reachable.contains(&next_position) {
+                commands
+                    .entity(entity)
+                    .insert(MoveDestination(next_position));
+                info!(
+                    "Move destination {} pending (click again to confirm)",
+                    next_position
+                );
+            } else {
+                warn!("Tile {:?} is not a valid move target", next_position);
+            }
+        }
+        Some(dest) => {
+            if next_position == dest.0 {
+                info!("Confirming move from {} to {}", from, next_position);
+                play_commands.write(MoveRequest {
+                    entity,
+                    from,
+                    to: next_position,
+                });
+                commands.entity(entity).remove::<MoveDestination>();
+                commands.entity(entity).remove::<Origin>();
+                next_state.set(TurnState::Idle);
+            } else if reachable.contains(&next_position) {
+                commands
+                    .entity(entity)
+                    .remove::<MoveDestination>()
+                    .insert(MoveDestination(next_position));
+                info!("Move destination changed to {}", next_position);
+            } else {
+                warn!("Tile {:?} is not a valid move target", next_position);
+            }
+        }
+    }
+}
+
+fn enter_combat(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut next_state: ResMut<NextState<TurnState>>,
+    mut commands: Commands,
+    figures: Query<Entity, (With<Origin>, With<CreatureCard>, Without<HasAttacked>)>,
+) {
+    if keyboard.just_pressed(KeyCode::KeyA) {
+        let Ok(figure) = figures.single() else {
+            return;
+        };
+        commands.entity(figure).insert(CombatSelected);
+        info!("Entering combat targeting for {}", figure);
+        next_state.set(TurnState::CombatTarget);
+    }
+}
+
+fn handle_combat_target(
+    mut clicks: MessageReader<CombatTargetBoardClick>,
+    mut attacks: MessageWriter<AttackRequest>,
+    mut next_state: ResMut<NextState<TurnState>>,
+    mut commands: Commands,
+    attacker: Query<
+        (Entity, &OnBoard, &AttackPattern, &Owner),
+        (With<Origin>, With<CombatSelected>, With<CreatureCard>),
+    >,
+    tiles: Query<&Position>,
+    occupants: Query<&Occupant>,
+    owners: Query<&Owner>,
+    creatures: Query<(), With<CreatureCard>>,
+    bases: Query<(), With<crate::board::PlayerBase>>,
+) {
+    let Some(CombatTargetBoardClick {
+        entity: tile,
+        position,
+    }) = clicks.read().next().copied()
+    else {
+        return;
+    };
+
+    let Ok((attacker_entity, on_board, pattern, owner)) = attacker.single() else {
+        warn!("CombatTarget state but no combat-selected creature");
+        next_state.set(TurnState::Idle);
+        return;
+    };
+
+    let Ok(&Position(from)) = tiles.get(on_board.position) else {
+        next_state.set(TurnState::Idle);
+        return;
+    };
+
+    if !pattern.into_tiles(&Position(from)).contains(&position) {
+        warn!("Target tile {:?} is out of attack range", position);
+        return;
+    }
+
+    let Some(target) = occupants.get(tile).ok().map(|o| o.get()) else {
+        warn!("No occupant on target tile {:?}", position);
+        return;
+    };
+    let Ok(target_owner) = owners.get(target) else {
+        warn!("Target has no owner");
+        return;
+    };
+    if target_owner.0 == owner.0 {
+        warn!("Cannot attack your own units");
+        return;
+    }
+    if !creatures.contains(target) && !bases.contains(target) {
+        warn!("Target is not a valid attack target");
+        return;
+    }
+
+    attacks.write(AttackRequest {
+        attacker: attacker_entity,
+        target,
     });
+    commands.entity(attacker_entity).insert(HasAttacked);
+    commands.entity(attacker_entity).remove::<CombatSelected>();
+    commands.entity(attacker_entity).remove::<Origin>();
     next_state.set(TurnState::Idle);
 }
 
@@ -380,13 +558,11 @@ fn handle_awaiting_inputs(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut choice_made: MessageWriter<ChoiceMade>,
 ) {
-    // Board click -> select the clicked entity.
     for click in board_clicks.read() {
         choice_made.write(ChoiceMade::Entities(vec![click.entity]));
         return;
     }
 
-    // Digit keys 1-9 -> option index.
     for i in 1..=9 {
         if keyboard.just_pressed(match i {
             1 => KeyCode::Digit1,
@@ -419,15 +595,6 @@ fn handle_choice_made(
         };
 
         match choice {
-            ChoiceMade::Cancelled => {
-                // Abort the ability to avoid leaking cursors.
-                if let Ok(mut cursor_entity) = commands.get_entity(awaiting.cursor) {
-                    cursor_entity.despawn();
-                }
-                commands.entity(awaiting_entity).remove::<AwaitingChoice>();
-                next_state.set(TurnState::Idle);
-                return;
-            }
             ChoiceMade::Option(index) => {
                 let AwaitingChoiceKind::Options(options) = &awaiting.kind else {
                     continue;
@@ -436,7 +603,6 @@ fn handle_choice_made(
                     warn!("Choice option {} out of range", index);
                     continue;
                 };
-                // Find the matching ChoiceOptionDef in the cursor's next effect.
                 let Ok(mut cursor) = cursors.get_mut(awaiting.cursor) else {
                     continue;
                 };
@@ -473,21 +639,84 @@ fn handle_choice_made(
 }
 
 fn cleanup_selection(
-    selected: Query<Entity, Or<(With<Selected>, With<Origin>)>>,
+    selected: Query<Entity, Or<(With<Selected>, With<Origin>, With<MoveDestination>, With<CombatSelected>)>>,
     mut commands: Commands,
 ) {
     for e in &selected {
         commands.entity(e).remove::<Selected>();
         commands.entity(e).remove::<Origin>();
+        commands.entity(e).remove::<MoveDestination>();
+        commands.entity(e).remove::<CombatSelected>();
     }
 }
 
-fn on_turn_end(mut next_state: ResMut<NextState<TurnState>>) {
-    info!("Turn ended");
-    next_state.set(TurnState::Idle);
+/// Fires once running abilities have drained: switches the active player
+/// and advances the phase to Start for the next player.
+fn finalize_end_of_turn(
+    cursors: Query<(), With<AbilityCursor>>,
+    awaiting: Query<(), With<AwaitingChoice>>,
+    turn_player: Single<Entity, With<TurnPlayer>>,
+    players: Query<(Entity, &Player)>,
+    mut commands: Commands,
+    mut next_phase: ResMut<NextState<TurnPhase>>,
+) {
+    if !cursors.is_empty() || !awaiting.is_empty() {
+        return;
+    }
+
+    let current = *turn_player;
+    for (entity, player) in &players {
+        if entity == current {
+            commands.entity(entity).remove::<TurnPlayer>();
+        } else {
+            commands.entity(entity).insert(TurnPlayer);
+            info!("Turn switched to player {}", player.number);
+        }
+    }
+
+    next_phase.set(TurnPhase::Start);
 }
 
-/// Call this when starting a new turn
-pub fn reset_turn(mut next_state: ResMut<NextState<TurnState>>) {
-    next_state.set(TurnState::Idle);
+/// Start-of-turn automation: gold income, clear attack flags, draw a card,
+/// then enter the main phase.
+fn start_of_turn(
+    mut commands: Commands,
+    turn_player: Single<(&Player, Entity), With<TurnPlayer>>,
+    decks: Query<&Deck>,
+    attacked: Query<(Entity, &Owner), With<HasAttacked>>,
+    mut next_phase: ResMut<NextState<TurnPhase>>,
+    mut next_turn: ResMut<NextState<TurnState>>,
+    mut game_over_events: MessageWriter<GameOverEvent>,
+) {
+    let (&Player { number }, player_entity) = *turn_player;
+
+    commands
+        .entity(player_entity)
+        .trigger(|e| AddGold::new(GOLD_PER_TURN, e));
+
+    for (creature, owner) in &attacked {
+        if owner.0 == player_entity {
+            commands.entity(creature).remove::<HasAttacked>();
+        }
+    }
+
+    if let Ok(deck) = decks.get(player_entity) {
+        if deck.is_empty() {
+            info!("Player {} cannot draw from an empty deck - fatigue", number);
+            game_over_events.write(GameOverEvent { winner: 1 - number });
+        } else {
+            commands
+                .entity(player_entity)
+                .trigger(|e| DrawCards::new(1, e));
+        }
+    }
+
+    next_phase.set(TurnPhase::Main);
+    next_turn.set(TurnState::Idle);
+}
+
+/// Called once card assets are ready to kick off the first turn.
+pub fn begin_game(mut next_phase: ResMut<NextState<TurnPhase>>) {
+    info!("Cards loaded - starting the turn loop");
+    next_phase.set(TurnPhase::Start);
 }
